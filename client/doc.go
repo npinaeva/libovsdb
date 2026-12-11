@@ -48,7 +48,7 @@ Some API functions (Create() and Get()), can be run directly. Others, require us
 a ConditionalAPI. The ConditionalAPI injects RFC7047 Conditions into ovsdb Operations as well as
 uses the Conditions to search the internal cache.
 
-The ConditionalAPI is created using the Where(), WhereCache(), WhereCacheByUUIDs() and WhereAll() functions.
+The ConditionalAPI is created using the Where(), WhereCache(), WhereCacheByUUIDs(), WhereCacheByIndex() and WhereAll() functions.
 
 Where() accepts a Model (pointer to a struct with ovs tags) and a number of Condition instances.
 Conditions must refer to fields of the provided Model (via pointer to fields). Example:
@@ -119,6 +119,9 @@ UUIDs are evaluated once, and an empty UUID list matches no rows.
 	func(ls *LogicalSwitch) bool {
 		return strings.HasPrefix(ls.Name, "ext_")
 	}, candidateUUIDs...).List(context.Background(), lsList)
+
+WhereCacheByIndex() matches the cached models that share the values of the provided Model in the columns
+of a secondary client index, set with ClientDBModel.SetSecondaryIndexes(). Where() never uses these indexes.
 
 # Get
 

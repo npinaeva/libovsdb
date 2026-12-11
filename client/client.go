@@ -1493,6 +1493,11 @@ func (o *ovsdbClient) WhereCacheByUUIDs(predicate any, uuids ...string) Conditio
 	return o.primaryDB().api.WhereCacheByUUIDs(predicate, uuids...)
 }
 
+// WhereCacheByIndex implements the API interface's WhereCacheByIndex function
+func (o *ovsdbClient) WhereCacheByIndex(m model.Model) ConditionalAPI {
+	return o.primaryDB().api.WhereCacheByIndex(m)
+}
+
 // Select implements the API interface's Select function
 func (o *ovsdbClient) Select(m model.Model, fields ...any) ([]ovsdb.Operation, error) {
 	return o.primaryDB().api.Select(m, fields...)

@@ -122,6 +122,53 @@ ovs.Where(lb).List(ctx, &results)
 Unlike schema indexes, client indexes do not enforce uniqueness, so conditions based
 on them may match multiple rows.
 
+### Secondary Client Indexes
+
+`Where` looks a model up by `_uuid`, then by each schema index, then by each index
+set with `SetIndexes`, and returns the rows of the first one that has a match. This
+fits indexes that identify a row. It does not fit an index that groups rows, because
+a model for a row that does not exist falls through to the group. With an index on
+`logical_port` set with `SetIndexes`:
+
+```go
+// no binding for this IP exists, so the (logical_port, ip) schema index has no
+// match and the lookup returns every other binding of the port
+smb := &StaticMACBinding{LogicalPort: "myPort", IP: "192.0.2.1"}
+ovs.Where(smb).List(ctx, &results)
+```
+
+Declare such an index as a secondary index instead:
+
+```go
+dbModel.SetSecondaryIndexes(map[string][]model.ClientIndex{
+    "Static_MAC_Binding": {
+        {Columns: []model.ColumnKey{{Column: "logical_port"}}},
+    },
+})
+```
+
+A secondary index is tracked in the cache like any other client index, but it has its
+own lookup:
+
+- `Get`, `Where`, `WhereAll` and `WhereAny` never use it. The lookup above returns
+  nothing.
+- `WhereCacheByIndex` uses only it. The rows returned are those with the same values
+  as the provided model in the columns of the index. The other fields of the model
+  are ignored.
+
+```go
+smb := &StaticMACBinding{LogicalPort: "myPort"}
+ovs.WhereCacheByIndex(smb).List(ctx, &results)
+```
+
+Like `WhereCache`, `WhereCacheByIndex` matches rows in the cache only. For `Update`,
+`Mutate` and `Delete` it generates one operation per matched row, with a condition on
+its `_uuid`, and no operation when nothing matches.
+
+A table can have one secondary index. `WhereCacheByIndex` fails for a table that has
+none. A secondary index may have the same columns as a schema index or an index set
+with `SetIndexes`, in which case it matches at most the rows that index does.
+
 ## Examples
 
 ### List

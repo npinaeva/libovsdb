@@ -21,9 +21,10 @@ type ClientIndex struct {
 
 // ClientDBModel contains the client information needed to build a DatabaseModel
 type ClientDBModel struct {
-	name    string
-	types   map[string]reflect.Type
-	indexes map[string][]ClientIndex
+	name             string
+	types            map[string]reflect.Type
+	indexes          map[string][]ClientIndex
+	secondaryIndexes map[string][]ClientIndex
 }
 
 // NewModel returns a new instance of a model from a specific string
@@ -70,6 +71,19 @@ func (db *ClientDBModel) SetIndexes(indexes map[string][]ClientIndex) {
 	db.indexes = copyIndexes(indexes)
 }
 
+// SecondaryIndexes returns the secondary client indexes for a model
+func (db ClientDBModel) SecondaryIndexes(table string) []ClientIndex {
+	return copyIndexes(db.secondaryIndexes)[table]
+}
+
+// SetSecondaryIndexes sets the secondary client indexes. They are defined and
+// tracked like the indexes set with SetIndexes, but Where() and Get() never use
+// them: they are only searched through WhereCacheByIndex(). Only one secondary
+// index per table is supported.
+func (db *ClientDBModel) SetSecondaryIndexes(indexes map[string][]ClientIndex) {
+	db.secondaryIndexes = copyIndexes(indexes)
+}
+
 // Validate validates the DatabaseModel against the input schema
 // Returns all the errors detected
 func (db ClientDBModel) validate(schema ovsdb.DatabaseSchema) []error {
@@ -99,7 +113,7 @@ func (db ClientDBModel) validate(schema ovsdb.DatabaseSchema) []error {
 		infos[tableName] = info
 	}
 
-	for tableName, indexSets := range db.indexes {
+	for tableName, indexSets := range db.allIndexes() {
 		info, ok := infos[tableName]
 		if !ok {
 			errors = append(errors, fmt.Errorf("database model contains a client index for table %s that does not exist in schema", tableName))
@@ -128,7 +142,24 @@ func (db ClientDBModel) validate(schema ovsdb.DatabaseSchema) []error {
 			}
 		}
 	}
+	for tableName, indexSets := range db.secondaryIndexes {
+		if len(indexSets) > 1 {
+			errors = append(errors, fmt.Errorf("database model contains %d secondary client indexes for table %s, only one is supported",
+				len(indexSets), tableName))
+		}
+	}
 	return errors
+}
+
+// allIndexes returns the primary and secondary client indexes of every table
+func (db ClientDBModel) allIndexes() map[string][]ClientIndex {
+	all := make(map[string][]ClientIndex, len(db.indexes)+len(db.secondaryIndexes))
+	for _, indexes := range []map[string][]ClientIndex{db.indexes, db.secondaryIndexes} {
+		for table, indexSets := range indexes {
+			all[table] = append(all[table], indexSets...)
+		}
+	}
+	return all
 }
 
 // NewClientDBModel constructs a ClientDBModel based on a database name and dictionary of models indexed by table name

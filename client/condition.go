@@ -245,6 +245,36 @@ func newPredicateConditionalByUUIDs(table string, cache *cache.TableCache, predi
 	}, nil
 }
 
+// indexConditional is a Conditional that uses the secondary client indexes
+// available in a provided model to match on models.
+type indexConditional struct {
+	tableName string
+	model     model.Model
+	cache     *cache.TableCache
+}
+
+func (c *indexConditional) Matches() (map[string]model.Model, error) {
+	tableCache := c.cache.Table(c.tableName)
+	if tableCache == nil {
+		return nil, ErrNotFound
+	}
+	return tableCache.RowsByIndex(c.model)
+}
+
+func (c *indexConditional) Table() string {
+	return c.tableName
+}
+
+// Generate returns a list of conditions that match, by _uuid equality, all the
+// objects found through the index
+func (c *indexConditional) Generate() ([][]ovsdb.Condition, error) {
+	models, err := c.Matches()
+	if err != nil {
+		return nil, err
+	}
+	return generateConditionsFromModels(c.cache.DatabaseModel(), models)
+}
+
 // errorConditional is a conditional that encapsulates an error
 // It is used to delay the reporting of errors from conditional creation to API method call
 type errorConditional struct {

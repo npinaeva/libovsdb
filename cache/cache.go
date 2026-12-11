@@ -84,6 +84,7 @@ type indexType uint
 const (
 	schemaIndexType indexType = iota
 	clientIndexType
+	secondaryClientIndexType
 )
 
 // indexSpec contains details about an index
@@ -99,6 +100,10 @@ func (s indexSpec) isClientIndex() bool {
 
 func (s indexSpec) isSchemaIndex() bool {
 	return s.indexType == schemaIndexType
+}
+
+func (s indexSpec) isSecondaryClientIndex() bool {
+	return s.indexType == secondaryClientIndexType
 }
 
 // newIndex builds a index from a list of columns
@@ -148,6 +153,9 @@ type RowCache struct {
 	indexSpecs []indexSpec
 	indexes    columnToValue
 	mutex      sync.RWMutex
+	// secondaryIndex is the index that RowsByIndex searches, nil if the table
+	// has no secondary client index
+	secondaryIndex *indexSpec
 }
 
 // rowByUUID returns one model from the cache by UUID. Caller must hold the row
@@ -206,6 +214,10 @@ func (r *RowCache) rowsByModels(models []model.Model, useClientIndexes bool) (ma
 				// first client index
 				break
 			}
+			if indexSpec.isSecondaryClientIndex() {
+				// the secondary client index goes last and is only for RowsByIndex
+				break
+			}
 			val, err := valueFromIndex(info, indexSpec.columns)
 			if err != nil {
 				continue
@@ -254,6 +266,35 @@ func (r *RowCache) RowByModel(m model.Model) (string, model.Model, error) {
 // that case uniqueness is not enforced. Nil is returned if no Model is found.
 func (r *RowCache) RowsByModels(models []model.Model) (map[string]model.Model, error) {
 	return r.rowsByModels(models, true)
+}
+
+// RowsByIndex searches the cache by the secondary client index of the table and
+// returns the models with the same index values as the provided model. Nil is
+// returned if no Model is found.
+func (r *RowCache) RowsByIndex(m model.Model) (map[string]model.Model, error) {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+
+	if r.secondaryIndex == nil {
+		return nil, fmt.Errorf("table %s has no secondary client index", r.name)
+	}
+	info, err := r.dbModel.NewModelInfo(m)
+	if err != nil {
+		return nil, err
+	}
+	val, err := valueFromIndex(info, r.secondaryIndex.columns)
+	if err != nil {
+		return nil, err
+	}
+	uuids := r.indexes[r.secondaryIndex.index][val]
+	if uuids.empty() {
+		return nil, nil
+	}
+	results := make(map[string]model.Model, len(uuids))
+	for uuid := range uuids {
+		results[uuid] = r.rowByUUID(uuid)
+	}
+	return results, nil
 }
 
 // Create writes the provided content to the cache
@@ -595,7 +636,7 @@ func (r *RowCache) uuidsByConditionsAsIndexes(conditions []ovsdb.Condition, nati
 			}
 		}
 		for _, spec := range r.indexSpecs {
-			if !indexMatchesConditions(spec, conditions) {
+			if spec.isSecondaryClientIndex() || !indexMatchesConditions(spec, conditions) {
 				continue
 			}
 			// if we have an index for those conditions, calculate the index
@@ -1074,18 +1115,19 @@ func (t *TableCache) Run(stopCh <-chan struct{}) {
 func newRowCache(name string, dbModel model.DatabaseModel, dataType reflect.Type) *RowCache {
 	schemaIndexes := dbModel.Schema.Table(name).Indexes
 	clientIndexes := dbModel.Client().Indexes(name)
+	secondaryIndexes := dbModel.Client().SecondaryIndexes(name)
 
 	r := &RowCache{
 		name:       name,
 		dbModel:    dbModel,
-		indexSpecs: make([]indexSpec, 0, len(schemaIndexes)+len(clientIndexes)),
+		indexSpecs: make([]indexSpec, 0, len(schemaIndexes)+len(clientIndexes)+len(secondaryIndexes)),
 		dataType:   dataType,
 		cache:      make(map[string]model.Model),
 		mutex:      sync.RWMutex{},
 	}
 
 	// respect the order of indexes, add first schema indexes, then client
-	// indexes
+	// indexes, then secondary client indexes
 	indexes := map[index]indexSpec{}
 	for _, columns := range schemaIndexes {
 		columnKeys := newColumnKeysFromColumns(columns...)
@@ -1104,6 +1146,19 @@ func newRowCache(name string, dbModel model.DatabaseModel, dataType reflect.Type
 		spec := indexSpec{index: index, columns: columnKeys, indexType: clientIndexType}
 		r.indexSpecs = append(r.indexSpecs, spec)
 		indexes[index] = spec
+	}
+	for _, secondaryIndex := range secondaryIndexes {
+		columnKeys := secondaryIndex.Columns
+		index := newIndexFromColumnKeys(columnKeys...)
+		// if this is already an index, search that one instead of tracking the
+		// same columns twice
+		spec, ok := indexes[index]
+		if !ok {
+			spec = indexSpec{index: index, columns: columnKeys, indexType: secondaryClientIndexType}
+			r.indexSpecs = append(r.indexSpecs, spec)
+			indexes[index] = spec
+		}
+		r.secondaryIndex = &spec
 	}
 
 	r.indexes = r.newIndexes()

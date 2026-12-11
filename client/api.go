@@ -35,6 +35,13 @@ type API interface {
 	// Like WhereCache, the result can be used for List or server-side operations.
 	WhereCacheByUUIDs(predicate any, uuids ...string) ConditionalAPI
 
+	// WhereCacheByIndex selects the cached rows that share the values of the
+	// provided model in the columns of a secondary client index (see
+	// ClientDBModel.SetSecondaryIndexes).
+	//
+	// Like WhereCache, the result can be used for List or server-side operations.
+	WhereCacheByIndex(model.Model) ConditionalAPI
+
 	// Create a ConditionalAPI from a Model's index data, where operations
 	// apply to elements that match the values provided in one or more
 	// model.Models according to the indexes. All provided Models must be
@@ -237,6 +244,20 @@ func (a api) WhereCache(predicate any) ConditionalAPI {
 // WhereCacheByUUIDs filters cached rows using a predicate limited to the supplied UUIDs.
 func (a api) WhereCacheByUUIDs(predicate any, uuids ...string) ConditionalAPI {
 	return newConditionalAPI(a.cache, a.conditionFromFuncByUUIDs(predicate, uuids), a.logger, a.validateModel, a.withReadLock)
+}
+
+// WhereCacheByIndex returns a conditionalAPI based on a secondary client index.
+func (a api) WhereCacheByIndex(m model.Model) ConditionalAPI {
+	return newConditionalAPI(a.cache, a.conditionFromIndex(m), a.logger, a.validateModel, a.withReadLock)
+}
+
+// conditionFromIndex returns a Conditional from the secondary index values of a model.
+func (a api) conditionFromIndex(m model.Model) Conditional {
+	tableName, err := a.getTableFromModel(m)
+	if err != nil {
+		return newErrorConditional(err)
+	}
+	return &indexConditional{tableName: tableName, model: m, cache: a.cache}
 }
 
 // Conditional interface implementation
